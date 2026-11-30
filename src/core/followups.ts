@@ -1,3 +1,4 @@
+import { FactDto, TranscriptSegmentDto } from "@/types/intake";
 import { CompletenessSummary } from "./completeness";
 import { FIELD_SPECS, FieldKey } from "./fields";
 import { ConflictRecord } from "./merging";
@@ -12,6 +13,7 @@ export interface FollowupQuestion {
   telugu: string;
   tamil: string;
   templateLabel: "Reviewed template";
+  askedInTranscript: boolean;
 }
 
 interface FollowupTemplate {
@@ -137,21 +139,203 @@ function getTemplateForField(fieldKey: FieldKey, label: string): FollowupTemplat
   );
 }
 
+export function inferTargetFieldKeyFromQuestion(text: string): FieldKey | null {
+  const normalized = text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!normalized) return null;
+
+  for (const [key, tpl] of Object.entries(FOLLOWUP_TEMPLATES) as Array<
+    [FieldKey, FollowupTemplate | undefined]
+  >) {
+    if (!tpl) continue;
+    const phrases = [tpl.english, tpl.hindi, tpl.telugu, tpl.tamil];
+    for (const phrase of phrases) {
+      const p = phrase.trim().toLowerCase().replace(/\s+/g, " ");
+      if (
+        p &&
+        normalized.length >= 8 &&
+        (normalized === p || normalized.includes(p) || p.includes(normalized))
+      ) {
+        return key;
+      }
+    }
+  }
+
+  for (const spec of FIELD_SPECS) {
+    const clarify = `could you clarify ${spec.label.toLowerCase()}?`;
+    if (normalized.includes(clarify)) {
+      return spec.key;
+    }
+  }
+
+  if (
+    /(contractor|employer|mesthri|thekedar|owner|supervisor|malik|boss).*(phone|number|mobile|contact|call)|(?:phone|number|mobile|contact).*(contractor|employer|mesthri|thekedar|owner)/i.test(
+      normalized
+    )
+  ) {
+    return "contractor_contact";
+  }
+  if (
+    /(phone|mobile|contact|number|reach you|call back|call you|फ़ोन|फोन|நம்பர்|ఫోన్)/i.test(
+      normalized
+    )
+  ) {
+    return "worker_contact";
+  }
+  if (
+    /(full name|your name|what is your name|naam kya|పేరు|பெயர்)/i.test(
+      normalized
+    )
+  ) {
+    return "worker_name";
+  }
+  if (
+    /(which area|which city|where do you stay|where do you live|location|शहर|నగర|நகர)/i.test(
+      normalized
+    )
+  ) {
+    return "worker_location";
+  }
+  if (
+    /(name of.*contractor|who hired|employer name|contractor name|ठेकेदार.*नाम|మేస్త్రి.*పేరు|ஒப்பந்ததாரர்.*பெயர்)/i.test(
+      normalized
+    )
+  ) {
+    return "employer_contractor";
+  }
+  if (
+    /(kind of work|what work|type of work|job type|किस तरह का काम|ఏ రకమైన పని|எந்த வகையான வேலை)/i.test(
+      normalized
+    )
+  ) {
+    return "job_type";
+  }
+  if (
+    /(when did you start|start working|work start|शुरू किया|ప్రారంభించారు|தொடங்கினீர்கள்)/i.test(
+      normalized
+    )
+  ) {
+    return "work_start_date";
+  }
+  if (
+    /(stop working|last day at this work|work end|काम करना बंद|పని చేయడం ఆపారు|வேலை செய்வதை நிறுத்தினீர்கள்)/i.test(
+      normalized
+    )
+  ) {
+    return "work_end_date";
+  }
+  if (
+    /(promised|agreed wage|salary|wage.*pay|तय हुआ|మాట ఇచ్చారు|சம்பளம் தருவதாக)/i.test(
+      normalized
+    )
+  ) {
+    return "promised_wage";
+  }
+  if (
+    /(paid daily|weekly|monthly|per day|how often|रोज़|నెలవారీ|மாதாந்திர)/i.test(
+      normalized
+    )
+  ) {
+    return "wage_frequency";
+  }
+  if (
+    /(already received|have you been paid|how much.*paid|कितना पैसा मिला|ఎంత డబ్బు వచ్చింది|எவ்வளவு பணம் கிடைத்தது)/i.test(
+      normalized
+    )
+  ) {
+    return "amount_received";
+  }
+  if (/(still owed|pending|remaining|due|बाकी|బాకీ|நிலுவையில்)/i.test(normalized)) {
+    return "amount_owed";
+  }
+  if (
+    /(last payment|when were you last paid|आखिरी बार|చివరిసారిగా|கடைசியாக எப்போது)/i.test(
+      normalized
+    )
+  ) {
+    return "last_payment_date";
+  }
+  if (
+    /(exact workplace|factory or worksite|worksite address|किस फैक्ट्री|ఏ ఫ్యాక్టరీ|எந்த தொழிற்சாலை)/i.test(
+      normalized
+    )
+  ) {
+    return "workplace";
+  }
+  if (
+    /(main issue|problem you faced|complaint|what happened|सही विवरण|సమస్య|பிரச்சனை)/i.test(
+      normalized
+    )
+  ) {
+    return "complaint_description";
+  }
+  if (
+    /(messages|receipts|attendance|proof|evidence|सबूत|ఆధారాలు|ஆதாரங்கள்)/i.test(
+      normalized
+    )
+  ) {
+    return "evidence_available";
+  }
+  if (
+    /(what kind of assistance|what help|requested assistance|किस तरह की मदद|ఎలాంటి సహాయం|எந்த வகையான உதவி)/i.test(
+      normalized
+    )
+  ) {
+    return "requested_assistance";
+  }
+  if (/(witness|coworker|co-worker|anyone else see)/i.test(normalized)) {
+    return "witnesses";
+  }
+
+  return null;
+}
+
 /**
- * Generates up to 3 prioritized follow-up questions in strict order:
+ * Generates up to `maxQuestions` prioritized follow-up questions in strict order:
  * 1. Required conflicts
  * 2. Missing required fields
  * 3. Unclear / needs-confirmation required fields
  * 4. Important conflicts
- * 5. Missing important fields
+ * 5. Missing / unclear important fields (boosting contextually linked fields)
+ * Within the same priority tier, unasked questions surface ahead of prompts already logged by the caseworker.
  */
 export function generatePrioritizedFollowups(
   completeness: CompletenessSummary,
   conflicts: ReadonlyArray<ConflictRecord>,
-  maxQuestions = 3
+  maxQuestions = 3,
+  segments: ReadonlyArray<TranscriptSegmentDto> = [],
+  facts: ReadonlyArray<FactDto> = []
 ): FollowupQuestion[] {
-  const candidates: FollowupQuestion[] = [];
+  const askedFields = new Set<FieldKey>();
+  for (const seg of segments) {
+    if (seg.speaker !== "caseworker") continue;
+    const inferred = inferTargetFieldKeyFromQuestion(seg.text);
+    if (inferred) {
+      askedFields.add(inferred);
+    }
+  }
+
+  const activeFieldKeys = new Set(
+    facts.filter((f) => f.active).map((f) => f.fieldKey as FieldKey)
+  );
+  const contextBoostFields = new Set<FieldKey>();
+  if (activeFieldKeys.has("promised_wage")) {
+    contextBoostFields.add("wage_frequency");
+    contextBoostFields.add("amount_received");
+    contextBoostFields.add("amount_owed");
+  }
+  if (activeFieldKeys.has("employer_contractor")) {
+    contextBoostFields.add("contractor_contact");
+  }
+  if (activeFieldKeys.has("complaint_description")) {
+    contextBoostFields.add("evidence_available");
+    contextBoostFields.add("requested_assistance");
+  }
+
+  const candidates: Array<
+    FollowupQuestion & { orderIdx: number; contextBoost: boolean }
+  > = [];
   const seenFields = new Set<FieldKey>();
+  let orderCounter = 0;
 
   const unresolvedConflicts = conflicts.filter((c) => !c.resolved);
 
@@ -171,6 +355,9 @@ export function generatePrioritizedFollowups(
       reasonLabel,
       ...tpl,
       templateLabel: "Reviewed template",
+      askedInTranscript: askedFields.has(fieldKey),
+      orderIdx: orderCounter++,
+      contextBoost: priorityRank === 5 && contextBoostFields.has(fieldKey),
     });
   };
 
@@ -224,20 +411,54 @@ export function generatePrioritizedFollowups(
     }
   }
 
-  // 5. Missing important fields
+  // 5. Missing or unclear important fields
   for (const spec of FIELD_SPECS) {
-    if (
-      spec.tier === "important" &&
-      completeness.fieldStatuses[spec.key] === "Missing"
-    ) {
+    const status = completeness.fieldStatuses[spec.key];
+    if (spec.tier === "important" && status === "Missing") {
       pushQuestion(
         spec.key,
         spec.label,
         5,
         `Missing important: ${spec.label}`
       );
+    } else if (
+      spec.tier === "important" &&
+      (status === "Unclear" || status === "Needs confirmation")
+    ) {
+      pushQuestion(
+        spec.key,
+        spec.label,
+        5,
+        `Unclear important: ${spec.label}`
+      );
     }
   }
 
-  return candidates.slice(0, Math.min(3, Math.max(0, maxQuestions)));
+  candidates.sort((a, b) => {
+    if (a.priorityRank !== b.priorityRank) {
+      return a.priorityRank - b.priorityRank;
+    }
+    if (a.askedInTranscript !== b.askedInTranscript) {
+      return a.askedInTranscript ? 1 : -1;
+    }
+    if (a.contextBoost !== b.contextBoost) {
+      return a.contextBoost ? -1 : 1;
+    }
+    return a.orderIdx - b.orderIdx;
+  });
+
+  return candidates
+    .slice(0, Math.min(3, Math.max(0, maxQuestions)))
+    .map((item) => ({
+      id: item.id,
+      fieldKey: item.fieldKey,
+      priorityRank: item.priorityRank,
+      reasonLabel: item.reasonLabel,
+      english: item.english,
+      hindi: item.hindi,
+      telugu: item.telugu,
+      tamil: item.tamil,
+      templateLabel: item.templateLabel,
+      askedInTranscript: item.askedInTranscript,
+    }));
 }

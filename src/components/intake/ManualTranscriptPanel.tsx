@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { FieldKey } from "@/core/fields";
 import {
   IntakeLanguage,
   SEGMENT_LANGUAGE_OPTIONS,
@@ -34,6 +35,7 @@ interface ManualTranscriptPanelProps {
   readOnly?: boolean;
   highlightedSegmentId?: string | null;
   activeFollowup?: {
+    fieldKey?: FieldKey;
     label: string;
     question: string;
   } | null;

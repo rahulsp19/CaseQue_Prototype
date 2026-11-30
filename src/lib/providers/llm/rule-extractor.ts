@@ -1,6 +1,11 @@
+import { FieldKey } from "@/core/fields";
+import { inferTargetFieldKeyFromQuestion } from "@/core/followups";
 import { CandidateFactInput } from "@/core/grounding";
 import { formatInrAmount, parseCurrencyAmount } from "@/core/normalizers";
 import { TranscriptSegmentDto } from "@/types/intake";
+
+const MONTH_NAME_PATTERN =
+  "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
 
 function getClauseContext(txt: string, start: number, end: number): string {
   const beforeSlice = txt.slice(Math.max(0, start - 50), start);
@@ -28,7 +33,8 @@ function getClauseContext(txt: string, start: number, end: number): string {
 }
 
 function classifyMoneyField(
-  ctx: string
+  ctx: string,
+  activeTarget?: FieldKey | null
 ): "amount_received" | "amount_owed" | "promised_wage" {
   if (/(promised|agreed|बोला|तय|చెప్పారు)/i.test(ctx)) {
     return "promised_wage";
@@ -43,7 +49,22 @@ function classifyMoneyField(
   ) {
     return "amount_received";
   }
+  if (
+    activeTarget === "amount_received" ||
+    activeTarget === "amount_owed" ||
+    activeTarget === "promised_wage"
+  ) {
+    return activeTarget;
+  }
   return "promised_wage";
+}
+
+function cleanTargetPhrase(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:yes|yeah|haan|ji|ok|okay|it is|it's|that is|my)\s*[,:\-]?\s*/i, "")
+    .replace(/[.?!]+$/, "")
+    .trim();
 }
 
 function addIfMissingQuote(
@@ -60,12 +81,28 @@ function addIfMissingQuote(
 }
 
 export function extractFactsWithRules(
-  segments: ReadonlyArray<TranscriptSegmentDto>
+  segments: ReadonlyArray<TranscriptSegmentDto>,
+  options?: { targetFieldKey?: FieldKey }
 ): CandidateFactInput[] {
   const candidates: CandidateFactInput[] = [];
   const seen = new Set<string>();
+  const lastCallerIdx = segments.reduce(
+    (last, seg, idx) => (seg.speaker === "caller" ? idx : last),
+    -1
+  );
 
-  for (const seg of segments) {
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const seg = segments[segIdx];
+    const prevSeg = segIdx > 0 ? segments[segIdx - 1] : null;
+    const inferredPrevTarget =
+      seg.speaker === "caller" && prevSeg?.speaker === "caseworker"
+        ? inferTargetFieldKeyFromQuestion(prevSeg.text)
+        : null;
+    const activeTarget: FieldKey | null =
+      seg.speaker === "caller" && segIdx === lastCallerIdx && options?.targetFieldKey
+        ? options.targetFieldKey
+        : inferredPrevTarget;
+
     const sourceText = seg.text;
     const searchTexts = seg.englishTranslation
       ? [seg.text, seg.englishTranslation]
@@ -136,15 +173,20 @@ export function extractFactsWithRules(
         });
       }
 
-      // 5. Phone numbers (worker vs contractor context)
-      const phoneMatches = txt.matchAll(/(?:\+91[\s-]?)?(\d{5}[\s-]?\d{5})\b/g);
+      // 5. Phone numbers (worker vs contractor context, honoring active follow-up target)
+      const phoneMatches = txt.matchAll(/(?:\+91[\s-]?)?(\d{5}[\s-]?\d{5}|\d{10})\b/g);
       for (const pm of phoneMatches) {
         const rawPhone = pm[1];
         const idx = pm.index ?? 0;
         const contextBefore = txt.slice(Math.max(0, idx - 50), idx).toLowerCase();
-        const isContractor = /(contractor|employer|mesthri|ठेकेदार|మేస్త్రి)/.test(
-          contextBefore
-        );
+        const isContractor =
+          activeTarget === "contractor_contact"
+            ? true
+            : activeTarget === "worker_contact"
+            ? false
+            : /(contractor|employer|mesthri|thekedar|owner|supervisor|ठेकेदार|మేస్త్రి)/.test(
+                contextBefore
+              );
         addIfMissingQuote(candidates, seen, {
           fieldKey: isContractor ? "contractor_contact" : "worker_contact",
           displayValue: rawPhone.trim(),
@@ -155,7 +197,7 @@ export function extractFactsWithRules(
         });
       }
 
-      // 6. Currency amounts (spoken or ₹/Rs)
+      // 6. Currency amounts (spoken or ₹/Rs, plus bare numeric answer when wage/payment field is targeted)
       const spokenRegex =
         /\b(pandrah hazaar|barah hazaar|das hazaar|paanch hazaar|panch hazaar|bees hazaar|chaar hazaar|padihenu velu|pannendu velu|padi velu)\b/gi;
       for (const sm of txt.matchAll(spokenRegex)) {
@@ -164,7 +206,7 @@ export function extractFactsWithRules(
         if (parsed !== null) {
           const idx = sm.index ?? 0;
           const ctx = getClauseContext(txt, idx, idx + phrase.length);
-          const fieldKey = classifyMoneyField(ctx);
+          const fieldKey = classifyMoneyField(ctx, activeTarget);
 
           addIfMissingQuote(candidates, seen, {
             fieldKey,
@@ -178,13 +220,15 @@ export function extractFactsWithRules(
       }
 
       const moneyRegex = /(?:₹|Rs\.?|INR)\s*\d+(?:,\d+)*(?:\s*k)?/gi;
+      let matchedExplicitMoney = false;
       for (const mm of txt.matchAll(moneyRegex)) {
         const quote = mm[0].trim();
         const parsed = parseCurrencyAmount(quote);
         if (parsed !== null) {
+          matchedExplicitMoney = true;
           const idx = mm.index ?? 0;
           const ctx = getClauseContext(txt, idx, idx + quote.length);
-          const fieldKey = classifyMoneyField(ctx);
+          const fieldKey = classifyMoneyField(ctx, activeTarget);
 
           addIfMissingQuote(candidates, seen, {
             fieldKey,
@@ -194,6 +238,32 @@ export function extractFactsWithRules(
             confidence: Math.min(0.88, seg.confidence),
             origin: "rule",
           });
+        }
+      }
+
+      if (
+        !matchedExplicitMoney &&
+        (activeTarget === "promised_wage" ||
+          activeTarget === "amount_received" ||
+          activeTarget === "amount_owed")
+      ) {
+        const bareMoneyMatch = txt.match(/\b(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\s*k)?\b/i);
+        if (bareMoneyMatch) {
+          const quote = bareMoneyMatch[0].trim();
+          const digitsOnly = quote.replace(/\D/g, "");
+          const looksLikeYear =
+            digitsOnly.length === 4 && Number(digitsOnly) >= 1990 && Number(digitsOnly) <= 2100;
+          const parsed = looksLikeYear ? null : parseCurrencyAmount(quote);
+          if (parsed !== null && parsed >= 50) {
+            addIfMissingQuote(candidates, seen, {
+              fieldKey: activeTarget,
+              displayValue: formatInrAmount(parsed),
+              sourceSegmentId: seg.id,
+              sourceQuote: quote,
+              confidence: Math.min(0.85, seg.confidence),
+              origin: "rule",
+            });
+          }
         }
       }
 
@@ -218,8 +288,10 @@ export function extractFactsWithRules(
       }
 
       // 8. Dates (start / end / last payment)
-      const dateRegex =
-        /\b(\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})\b/gi;
+      const dateRegex = new RegExp(
+        `\\b(\\d{1,2}\\s+${MONTH_NAME_PATTERN}(?:\\s+\\d{4})?|${MONTH_NAME_PATTERN}\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[\\/\\-]\\d{1,2}[\\/\\-]\\d{2,4})\\b`,
+        "gi"
+      );
       for (const dm of txt.matchAll(dateRegex)) {
         const dateText = dm[1];
         const idx = dm.index ?? 0;
@@ -230,6 +302,10 @@ export function extractFactsWithRules(
           ? "last_payment_date"
           : /(end|stopped|until|till|तक|ఆపేశారు)/.test(ctx)
           ? "work_end_date"
+          : activeTarget === "last_payment_date" ||
+            activeTarget === "work_end_date" ||
+            activeTarget === "work_start_date"
+          ? activeTarget
           : "work_start_date";
 
         addIfMissingQuote(candidates, seen, {
@@ -238,6 +314,37 @@ export function extractFactsWithRules(
           sourceSegmentId: seg.id,
           sourceQuote: dateText,
           confidence: Math.min(0.84, seg.confidence),
+          origin: "rule",
+        });
+      }
+
+      // 8b. Workplace & witnesses (general patterns)
+      const workplaceMatch = txt.match(
+        /\b(?:at|work(?:ing|ed)? at|site)\s+([A-Z][A-Za-z0-9\s,&-]{2,45}(?:Site|Factory|Plant|Warehouse|Hub|Plaza|Tower|Phase\s+\d+|Industrial\s+Area|Enclave|Layout|Estate))/
+      );
+      if (workplaceMatch?.[1]) {
+        const place = workplaceMatch[1].trim();
+        addIfMissingQuote(candidates, seen, {
+          fieldKey: "workplace",
+          displayValue: place,
+          sourceSegmentId: seg.id,
+          sourceQuote: place,
+          confidence: Math.min(0.84, seg.confidence),
+          origin: "rule",
+        });
+      }
+
+      const witnessMatch = txt.match(
+        /\b(?:witness(?:es)?|co-?worker(?:s)?|saw it)\s*(?:is|are|was|were|:|-)?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?(?:\s*(?:and|,)\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/
+      );
+      if (witnessMatch?.[1]) {
+        const wit = witnessMatch[1].trim();
+        addIfMissingQuote(candidates, seen, {
+          fieldKey: "witnesses",
+          displayValue: wit,
+          sourceSegmentId: seg.id,
+          sourceQuote: wit,
+          confidence: Math.min(0.82, seg.confidence),
           origin: "rule",
         });
       }
@@ -289,6 +396,71 @@ export function extractFactsWithRules(
         confidence: Math.min(0.82, seg.confidence),
         origin: "rule",
       });
+    }
+
+    // 12. Direct follow-up answer fallback when caller responds to an active targeted question
+    if (seg.speaker === "caller" && activeTarget) {
+      const preferredText = (seg.englishTranslation || sourceText).trim();
+      const cleaned = cleanTargetPhrase(preferredText);
+      const alreadyMatchedTarget = candidates.some(
+        (c) => c.sourceSegmentId === seg.id && c.fieldKey === activeTarget
+      );
+
+      if (!alreadyMatchedTarget && cleaned.length >= 2) {
+        const shortTextFields: FieldKey[] = [
+          "worker_name",
+          "employer_contractor",
+          "job_type",
+        ];
+        const freeTextFields: FieldKey[] = [
+          "worker_location",
+          "workplace",
+          "evidence_available",
+          "requested_assistance",
+          "witnesses",
+          "timeline_events",
+        ];
+
+        if (activeTarget === "complaint_description" && cleaned.length >= 6) {
+          const val = cleaned.slice(0, 180);
+          addIfMissingQuote(candidates, seen, {
+            fieldKey: "complaint_description",
+            displayValue: val,
+            sourceSegmentId: seg.id,
+            sourceQuote: val.slice(0, 120),
+            confidence:
+              seg.confidence >= 0.6
+                ? Math.min(0.86, Math.max(0.78, seg.confidence))
+                : seg.confidence,
+            origin: "rule",
+          });
+        } else if (
+          shortTextFields.includes(activeTarget) &&
+          cleaned.length <= 80 &&
+          !/^\d+$/.test(cleaned)
+        ) {
+          addIfMissingQuote(candidates, seen, {
+            fieldKey: activeTarget,
+            displayValue: cleaned,
+            sourceSegmentId: seg.id,
+            sourceQuote: cleaned.slice(0, 120),
+            confidence: Math.min(0.84, seg.confidence),
+            origin: "rule",
+          });
+        } else if (
+          freeTextFields.includes(activeTarget) &&
+          cleaned.length <= 180
+        ) {
+          addIfMissingQuote(candidates, seen, {
+            fieldKey: activeTarget,
+            displayValue: cleaned,
+            sourceSegmentId: seg.id,
+            sourceQuote: cleaned.slice(0, 120),
+            confidence: Math.min(0.84, seg.confidence),
+            origin: "rule",
+          });
+        }
+      }
     }
   }
 

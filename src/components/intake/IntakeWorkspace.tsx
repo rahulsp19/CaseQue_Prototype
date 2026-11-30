@@ -75,7 +75,9 @@ interface IntakeWorkspaceProps {
       previewOnly?: boolean;
     }
   ) => Promise<PollBatchTranscriptionResponseDto>;
-  onAnalyzeCase: () => Promise<AnalyzeCaseResponseDto["analysis"]>;
+  onAnalyzeCase: (options?: {
+    targetFieldKey?: FieldKey;
+  }) => Promise<AnalyzeCaseResponseDto["analysis"]>;
   onEditFact: (payload: {
     factId: string;
     fieldKey?: FieldKey;
@@ -131,6 +133,7 @@ export function IntakeWorkspace({
   const [exportOpen, setExportOpen] = useState(false);
   const [reopening, setReopening] = useState(false);
   const [activeFollowup, setActiveFollowup] = useState<{
+    fieldKey?: FieldKey;
     label: string;
     question: string;
   } | null>(null);
@@ -170,8 +173,15 @@ export function IntakeWorkspace({
     [caseRecord.facts, conflicts]
   );
   const followups = useMemo(
-    () => generatePrioritizedFollowups(completeness, conflicts),
-    [completeness, conflicts]
+    () =>
+      generatePrioritizedFollowups(
+        completeness,
+        conflicts,
+        3,
+        caseRecord.segments,
+        caseRecord.facts
+      ),
+    [completeness, conflicts, caseRecord.segments, caseRecord.facts]
   );
   const workflow = useMemo(() => {
     const activeFacts = caseRecord.facts.filter((f) => f.active);
@@ -263,15 +273,18 @@ export function IntakeWorkspace({
     }
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = async (options?: { targetFieldKey?: FieldKey }) => {
     if (analyzing || isReadOnly || !caseRecord.consented) return;
     setAnalyzing(true);
     setAnalysisBanner({
       kind: "loading",
       message: "Extracting and grounding structured facts...",
     });
+    const effectiveTarget = options?.targetFieldKey ?? activeFollowup?.fieldKey;
     try {
-      const info = await onAnalyzeCase();
+      const info = await onAnalyzeCase(
+        effectiveTarget ? { targetFieldKey: effectiveTarget } : undefined
+      );
       const modeLabel = info.fallbackUsed
         ? `Fallback (${info.provider})`
         : `${info.provider} (${info.model})`;
@@ -320,12 +333,17 @@ export function IntakeWorkspace({
     originalText?: string;
     confidence?: number;
     sourceType?: "manual" | "stt" | "seed";
+    targetFieldKey?: FieldKey;
   }) => {
-    await onAddSegment(payload);
-    await handleAnalyze();
+    const { targetFieldKey, ...segmentPayload } = payload;
+    await onAddSegment(segmentPayload);
+    await handleAnalyze({
+      targetFieldKey: targetFieldKey ?? activeFollowup?.fieldKey,
+    });
   };
 
   const handleFocusVoiceForFollowup = (followup: {
+    fieldKey?: FieldKey;
     label: string;
     question: string;
   }) => {

@@ -758,6 +758,10 @@ export function syncCaseFactsFromMerge(
           })
           .run();
       } else if (
+        prev.valueJson !== fact.valueJson ||
+        prev.displayValue !== fact.displayValue ||
+        prev.confidence !== fact.confidence ||
+        prev.origin !== fact.origin ||
         prev.evidenceStatus !== fact.evidenceStatus ||
         prev.conflictGroupId !== fact.conflictGroupId ||
         prev.sourceSegmentId !== fact.sourceSegmentId ||
@@ -766,6 +770,10 @@ export function syncCaseFactsFromMerge(
       ) {
         tx.update(facts)
           .set({
+            valueJson: fact.valueJson,
+            displayValue: fact.displayValue,
+            confidence: fact.confidence,
+            origin: fact.origin,
             evidenceStatus: fact.evidenceStatus,
             conflictGroupId: fact.conflictGroupId,
             sourceSegmentId: fact.sourceSegmentId,

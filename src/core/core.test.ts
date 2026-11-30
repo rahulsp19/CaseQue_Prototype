@@ -10,6 +10,7 @@ import {
   generatePrioritizedFollowups,
   groundCandidateBatch,
   hasActiveReopen,
+  inferTargetFieldKeyFromQuestion,
   mergeCandidateFacts,
   syncFactConflictStatuses,
 } from "@/core";
@@ -563,5 +564,134 @@ describe("core domain intelligence", () => {
     expect(merged.addedCount).toBe(0);
     expect(merged.conflicts).toHaveLength(0);
     expect(merged.facts.filter((f) => f.active && f.fieldKey === "worker_location")).toHaveLength(1);
+  });
+
+  it("tracks asked follow-up prompts, prioritizes unasked items, and boosts coupled P5 fields", () => {
+    const baseFacts: FactDto[] = FIELD_SPECS.filter(
+      (s) => s.tier === "required"
+    ).map((s, idx) =>
+      makeFact({
+        id: `req-all-${idx}`,
+        fieldKey: s.key,
+        valueJson: JSON.stringify(s.key === "promised_wage" ? { amount: 15000, currency: "INR" } : `val-${idx}`),
+        displayValue: s.key === "promised_wage" ? "₹15,000" : `val-${idx}`,
+      })
+    );
+
+    const conflicts = detectConflicts(baseFacts);
+    const completeness = computeCompleteness(baseFacts, conflicts);
+
+    const firstQueue = generatePrioritizedFollowups(
+      completeness,
+      conflicts,
+      3,
+      [],
+      baseFacts
+    );
+    expect(firstQueue[0].askedInTranscript).toBe(false);
+    // Since promised_wage and employer_contractor are active, coupled P5 items lead ahead of worker_contact
+    expect(["contractor_contact", "wage_frequency", "amount_received", "amount_owed"]).toContain(
+      firstQueue[0].fieldKey
+    );
+
+    const askedText = firstQueue[0].english;
+    expect(inferTargetFieldKeyFromQuestion(askedText)).toBe(firstQueue[0].fieldKey);
+
+    const secondQueue = generatePrioritizedFollowups(
+      completeness,
+      conflicts,
+      3,
+      [
+        makeSegment({
+          id: "seg-cw-1",
+          speaker: "caseworker",
+          languageCode: "en-IN",
+          text: askedText,
+          originalText: askedText,
+        }),
+      ],
+      baseFacts
+    );
+    // Unasked P5 items surface ahead of the already-asked question
+    expect(secondQueue[0].fieldKey).not.toBe(firstQueue[0].fieldKey);
+    expect(secondQueue[0].askedInTranscript).toBe(false);
+  });
+
+  it("upgrades unclear machine facts on targeted clarification without overwriting verified facts", () => {
+    const segUnclear = makeSegment({
+      id: "seg-unclear",
+      sequence: 1,
+      confidence: 0.52,
+      text: "Not paid full wages...",
+      originalText: "Not paid full wages...",
+    });
+    const segClarified = makeSegment({
+      id: "seg-clarified",
+      sequence: 2,
+      confidence: 0.9,
+      text: "Contractor refused to pay ₹18,000 for 3 weeks of mason work.",
+      originalText: "Contractor refused to pay ₹18,000 for 3 weeks of mason work.",
+    });
+
+    const existingUnclear = makeFact({
+      id: "f-comp-unclear",
+      fieldKey: "complaint_description",
+      valueJson: canonicalizeFactValue("complaint_description", "Not paid full wages..."),
+      displayValue: "Not paid full wages...",
+      sourceSegmentId: segUnclear.id,
+      sourceQuote: "Not paid full wages...",
+      confidence: 0.52,
+      evidenceStatus: "Unclear",
+      origin: "rule",
+    });
+
+    const verifiedName = makeFact({
+      id: "f-name-verified",
+      fieldKey: "worker_name",
+      displayValue: "Ramesh Naik",
+      valueJson: canonicalizeFactValue("worker_name", "Ramesh Naik"),
+      evidenceStatus: "Verified",
+      origin: "caseworker",
+    });
+
+    const merged = mergeCandidateFacts(
+      [existingUnclear, verifiedName],
+      [
+        {
+          fieldKey: "complaint_description",
+          displayValue: "Contractor refused to pay ₹18,000 for 3 weeks of mason work.",
+          sourceSegmentId: segClarified.id,
+          sourceQuote: "Contractor refused to pay ₹18,000 for 3 weeks of mason work.",
+          confidence: 0.86,
+          origin: "rule",
+        },
+        {
+          fieldKey: "worker_name",
+          displayValue: "Wrong Name",
+          sourceSegmentId: segClarified.id,
+          sourceQuote: "Contractor refused",
+          confidence: 0.95,
+          origin: "rule",
+        },
+      ],
+      [segUnclear, segClarified],
+      "case-1",
+      undefined,
+      { targetFieldKey: "complaint_description" }
+    );
+
+    const updatedComplaint = merged.facts.find(
+      (f) => f.active && f.fieldKey === "complaint_description"
+    );
+    expect(updatedComplaint?.displayValue).toBe(
+      "Contractor refused to pay ₹18,000 for 3 weeks of mason work."
+    );
+    expect(updatedComplaint?.evidenceStatus).toBe("Claimed");
+    expect(updatedComplaint?.confidence).toBe(0.86);
+
+    const keptName = merged.facts.find(
+      (f) => f.active && f.fieldKey === "worker_name"
+    );
+    expect(keptName?.displayValue).toBe("Ramesh Naik");
   });
 });

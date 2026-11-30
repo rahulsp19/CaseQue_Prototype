@@ -56,7 +56,9 @@ export async function extractCandidateFactsWithFallback(
   const provider = getConfiguredLlmProvider();
   if (!provider || !provider.isConfigured()) {
     return {
-      candidates: extractFactsWithRules(input.segments),
+      candidates: extractFactsWithRules(input.segments, {
+        targetFieldKey: input.targetFieldKey,
+      }),
       mode: "rule-fallback",
       provider: "rule-extractor",
       model: "deterministic-rules-v1",
@@ -82,7 +84,9 @@ export async function extractCandidateFactsWithFallback(
         ? error.message
         : "LLM provider failed unexpectedly.";
     return {
-      candidates: extractFactsWithRules(input.segments),
+      candidates: extractFactsWithRules(input.segments, {
+        targetFieldKey: input.targetFieldKey,
+      }),
       mode: "rule-fallback",
       provider: "rule-extractor",
       model: "deterministic-rules-v1",

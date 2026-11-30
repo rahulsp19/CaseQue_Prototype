@@ -126,11 +126,11 @@ export default function CaseWorkspacePage() {
     return res;
   };
 
-  const handleAnalyzeCase = async () => {
+  const handleAnalyzeCase = async (options?: { targetFieldKey?: FieldKey }) => {
     if (!caseRecord) {
       throw new Error("No active case loaded.");
     }
-    const res = await analyzeCaseApi(caseRecord.id);
+    const res = await analyzeCaseApi(caseRecord.id, options);
     setCaseRecord(res.case);
     return res.analysis;
   };

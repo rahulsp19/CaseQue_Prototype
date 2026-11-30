@@ -253,4 +253,128 @@ describe("POST /api/cases/[id]/analyze", () => {
     expect(caseData.case.facts.length).toBeGreaterThanOrEqual(2);
     expect(caseData.case.auditEvents.map((a) => a.action)).toContain("analyze");
   });
+
+  it("persists upgraded unclear facts and targeted bare follow-up answers into SQLite", async () => {
+    const db = getDb();
+    const created = createCase({ title: "Follow-up Persistence Test" }, db);
+    updateCase(created.id, { consented: true }, db);
+
+    // Seed an unclear complaint segment first (confidence 0.52)
+    addTranscriptSegment(
+      created.id,
+      {
+        speaker: "caller",
+        languageCode: "en-IN",
+        text: "Worked last month, unpaid wages issue.",
+        confidence: 0.52,
+      },
+      db
+    );
+
+    const firstAnalyze = await analyzeRoute(
+      new Request(`http://localhost/api/cases/${created.id}/analyze`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: created.id }) }
+    );
+    expect(firstAnalyze.status).toBe(200);
+
+    // Answer P3 complaint clarification explicitly
+    addTranscriptSegment(
+      created.id,
+      {
+        speaker: "caller",
+        languageCode: "en-IN",
+        text: "Contractor refused to pay two weeks salary and threatened to fire me.",
+        confidence: 0.9,
+      },
+      db
+    );
+
+    const clarifyRes = await analyzeRoute(
+      new Request(`http://localhost/api/cases/${created.id}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetFieldKey: "complaint_description" }),
+      }),
+      { params: Promise.resolve({ id: created.id }) }
+    );
+    expect(clarifyRes.status).toBe(200);
+
+    // Answer contractor_contact with a bare phone number
+    addTranscriptSegment(
+      created.id,
+      {
+        speaker: "caller",
+        languageCode: "en-IN",
+        text: "98765 43210",
+        confidence: 0.9,
+      },
+      db
+    );
+
+    const phoneRes = await analyzeRoute(
+      new Request(`http://localhost/api/cases/${created.id}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetFieldKey: "contractor_contact" }),
+      }),
+      { params: Promise.resolve({ id: created.id }) }
+    );
+    expect(phoneRes.status).toBe(200);
+
+    // Answer work_start_date with Month YYYY
+    addTranscriptSegment(
+      created.id,
+      {
+        speaker: "caller",
+        languageCode: "en-IN",
+        text: "August 2026",
+        confidence: 0.9,
+      },
+      db
+    );
+
+    const dateRes = await analyzeRoute(
+      new Request(`http://localhost/api/cases/${created.id}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetFieldKey: "work_start_date" }),
+      }),
+      { params: Promise.resolve({ id: created.id }) }
+    );
+    expect(dateRes.status).toBe(200);
+
+    const getRes = await getCaseRoute(
+      new Request(`http://localhost/api/cases/${created.id}`),
+      { params: Promise.resolve({ id: created.id }) }
+    );
+    const persisted = (await getRes.json()) as {
+      case: {
+        facts: Array<{
+          fieldKey: string;
+          displayValue: string;
+          evidenceStatus: string;
+          confidence: number;
+          active: boolean;
+        }>;
+      };
+    };
+
+    const activeFacts = persisted.case.facts.filter((f) => f.active);
+    const complaint = activeFacts.find((f) => f.fieldKey === "complaint_description");
+    expect(complaint?.displayValue).toBe(
+      "Contractor refused to pay two weeks salary and threatened to fire me."
+    );
+    expect(complaint?.evidenceStatus).toBe("Claimed");
+    expect(complaint?.confidence).toBeGreaterThanOrEqual(0.75);
+
+    const contractorPhone = activeFacts.find(
+      (f) => f.fieldKey === "contractor_contact"
+    );
+    expect(contractorPhone?.displayValue).toBe("98765 43210");
+
+    const startDate = activeFacts.find((f) => f.fieldKey === "work_start_date");
+    expect(startDate?.displayValue).toBe("August 2026");
+  });
 });

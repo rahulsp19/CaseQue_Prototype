@@ -16,6 +16,7 @@ import {
   CompletenessSummary,
   ConflictRecord,
   FIELD_SPECS,
+  FieldKey,
   FollowupQuestion,
 } from "@/core";
 import {
@@ -46,8 +47,10 @@ interface IntakeContextSidebarProps {
     speaker: SpeakerRole;
     languageCode: SegmentLanguageCode;
     text: string;
+    targetFieldKey?: FieldKey;
   }) => Promise<void>;
   onFocusVoiceForFollowup: (followup: {
+    fieldKey?: FieldKey;
     label: string;
     question: string;
   }) => void;
@@ -149,6 +152,7 @@ export function IntakeContextSidebar({
         speaker: "caller",
         languageCode: getLangCode(),
         text: trimmed,
+        targetFieldKey: primaryFollowup?.fieldKey,
       });
       setAnswerDraft("");
       setAnsweringOpen(false);
@@ -277,6 +281,7 @@ export function IntakeContextSidebar({
                     disabled={!consented}
                     onClick={() =>
                       onFocusVoiceForFollowup({
+                        fieldKey: primaryFollowup.fieldKey,
                         label: primaryFollowup.reasonLabel,
                         question: primaryFollowup[followupLang],
                       })
@@ -304,7 +309,7 @@ export function IntakeContextSidebar({
                     className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-45"
                   >
                     <MessageSquarePlus className="h-3.5 w-3.5" />
-                    Log Prompt
+                    {primaryFollowup.askedInTranscript ? "Asked · Log Again" : "Log Prompt"}
                   </button>
                 </div>
 
@@ -370,7 +375,7 @@ export function IntakeContextSidebar({
                         onClick={() => void handleAsk(item)}
                         className="shrink-0 text-[12.5px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-40"
                       >
-                        Ask
+                        {item.askedInTranscript ? "Asked" : "Ask"}
                       </button>
                     </div>
                   ))}

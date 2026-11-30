@@ -123,6 +123,15 @@ export function normalizeDateValue(raw: string): string {
     }
   }
 
+  const monthYearMatch = trimmed.match(/\b([A-Za-z]+)\s+(\d{4})\b/);
+  if (monthYearMatch) {
+    const month = MONTH_MAP[monthYearMatch[1].toLowerCase()];
+    const year = Number(monthYearMatch[2]);
+    if (month && year >= 1900 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, "0")}`;
+    }
+  }
+
   return trimmed.toLowerCase().replace(/\s+/g, " ");
 }
 

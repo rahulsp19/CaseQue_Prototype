@@ -43,6 +43,7 @@ export interface LlmExtractionInput {
   caseId: string;
   language: string;
   segments: ReadonlyArray<TranscriptSegmentDto>;
+  targetFieldKey?: FieldKey;
   timeoutMs?: number;
 }
 

@@ -28,8 +28,12 @@ function buildTranscriptPrompt(input: LlmExtractionInput): string {
     englishTranslation: seg.englishTranslation,
   }));
 
+  const targetHint = input.targetFieldKey
+    ? `\nActive Follow-up Target Field for Latest Caller Answer: ${input.targetFieldKey} (treat concise/direct latest caller answers as addressing this field when applicable)`
+    : "";
+
   return `Case ID: ${input.caseId}
-Primary Intake Language: ${input.language}
+Primary Intake Language: ${input.language}${targetHint}
 
 Transcript segments (JSON):
 ${JSON.stringify(lines, null, 2)}

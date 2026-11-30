@@ -1,3 +1,4 @@
+import { FieldKey } from "@/core/fields";
 import {
   CaseDetailDto,
   CaseSummaryDto,
@@ -335,12 +336,20 @@ export interface AnalyzeCaseResponseDto {
 }
 
 export async function analyzeCaseApi(
-  caseId: string
+  caseId: string,
+  options?: { targetFieldKey?: FieldKey }
 ): Promise<AnalyzeCaseResponseDto> {
+  const hasTarget = Boolean(options?.targetFieldKey);
   const res = await fetch(
     `/api/cases/${encodeURIComponent(caseId)}/analyze`,
     {
       method: "POST",
+      ...(hasTarget
+        ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ targetFieldKey: options?.targetFieldKey }),
+          }
+        : {}),
     }
   );
   return parseResponse<AnalyzeCaseResponseDto>(res);

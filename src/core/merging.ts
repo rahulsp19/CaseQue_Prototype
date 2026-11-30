@@ -126,7 +126,8 @@ export function mergeCandidateFacts(
   candidates: ReadonlyArray<CandidateFactInput>,
   segments: ReadonlyArray<TranscriptSegmentDto>,
   caseId: string,
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  options?: { targetFieldKey?: FieldKey }
 ): MergeFactsResult {
   const { grounded, rejected } = groundCandidateBatch(candidates, segments);
   const nextFacts: FactDto[] = existingFacts.map((f) => ({ ...f }));
@@ -172,10 +173,25 @@ export function mergeCandidateFacts(
       (f) => getCanonicalFactKey(f) === candidate.valueJson
     );
     if (exactMatch) {
-      // Backfill missing source quote if existing lacked one
+      // Backfill missing source quote or upgrade unclear machine confidence on confirmation
+      const canUpgradeExact =
+        exactMatch.evidenceStatus !== "Verified" &&
+        exactMatch.evidenceStatus !== "Conflicting" &&
+        exactMatch.origin !== "caseworker" &&
+        candidate.confidence > exactMatch.confidence;
+
       if (!exactMatch.sourceSegmentId && candidate.sourceSegmentId) {
         exactMatch.sourceSegmentId = candidate.sourceSegmentId;
         exactMatch.sourceQuote = candidate.sourceQuote;
+        exactMatch.updatedAt = nowIso;
+      }
+
+      if (canUpgradeExact) {
+        exactMatch.confidence = candidate.confidence;
+        exactMatch.origin = candidate.origin;
+        if (exactMatch.evidenceStatus === "Unclear" && candidate.evidenceStatus === "Claimed") {
+          exactMatch.evidenceStatus = "Claimed";
+        }
         exactMatch.updatedAt = nowIso;
       }
       continue;
@@ -191,8 +207,42 @@ export function mergeCandidateFacts(
       continue;
     }
 
-    // For non-conflict-sensitive fields with an older machine-extracted claim, keep existing unless missing
+    // For non-conflict-sensitive fields with an older machine-extracted claim:
+    // allow upgrading existing unclear/low-confidence (< 0.75) facts when answering a targeted
+    // follow-up or when a strictly higher-confidence (>= 0.75) grounded extraction arrives.
     if (activeForField.length > 0 && !spec.conflictSensitive) {
+      const maxExistingConfidence = Math.max(
+        ...activeForField.map((f) => f.confidence)
+      );
+      const isUnclearOrLowConfidence = activeForField.every(
+        (f) => f.evidenceStatus === "Unclear" || f.confidence < 0.75
+      );
+      const isTargetedClarification =
+        options?.targetFieldKey === candidate.fieldKey &&
+        candidate.confidence >= maxExistingConfidence;
+      const isStrongerUpgrade =
+        candidate.fieldKey !== "complaint_description" &&
+        candidate.confidence >= 0.75 &&
+        candidate.confidence > maxExistingConfidence;
+
+      if (!isUnclearOrLowConfidence || (!isTargetedClarification && !isStrongerUpgrade)) {
+        continue;
+      }
+
+      const [primary, ...extras] = activeForField;
+      for (const extra of extras) {
+        extra.active = false;
+        extra.updatedAt = nowIso;
+      }
+      primary.valueJson = candidate.valueJson;
+      primary.displayValue = candidate.displayValue;
+      primary.sourceSegmentId = candidate.sourceSegmentId;
+      primary.sourceQuote = candidate.sourceQuote;
+      primary.confidence = candidate.confidence;
+      primary.origin = candidate.origin;
+      primary.evidenceStatus = candidate.evidenceStatus;
+      primary.updatedAt = nowIso;
+      addedCount += 1;
       continue;
     }
 

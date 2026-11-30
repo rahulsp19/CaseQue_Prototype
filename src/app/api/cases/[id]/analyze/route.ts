@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { FieldKey, isValidFieldKey } from "@/core/fields";
 import { mergeCandidateFacts } from "@/core/merging";
 import {
   CaseApprovedError,
@@ -19,8 +20,27 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function POST(_request: Request, context: RouteContext) {
+export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
+
+  let targetFieldKey: FieldKey | undefined;
+  try {
+    const contentType = request.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const body = (await request.json().catch(() => null)) as {
+        targetFieldKey?: unknown;
+      } | null;
+      if (
+        body &&
+        typeof body.targetFieldKey === "string" &&
+        isValidFieldKey(body.targetFieldKey)
+      ) {
+        targetFieldKey = body.targetFieldKey;
+      }
+    }
+  } catch {
+    targetFieldKey = undefined;
+  }
 
   try {
     assertCaseReadyForCapture(id);
@@ -61,6 +81,7 @@ export async function POST(_request: Request, context: RouteContext) {
       caseId: id,
       language: caseRecord.language,
       segments: caseRecord.segments,
+      targetFieldKey,
     });
 
     let mode = extraction.mode;
@@ -73,7 +94,9 @@ export async function POST(_request: Request, context: RouteContext) {
       caseRecord.facts,
       extraction.candidates,
       caseRecord.segments,
-      id
+      id,
+      undefined,
+      { targetFieldKey }
     );
 
     // If the LLM returned candidates but ALL were rejected as ungrounded, fall back safely
@@ -83,12 +106,16 @@ export async function POST(_request: Request, context: RouteContext) {
       merged.addedCount === 0 &&
       merged.rejectedCount === extraction.candidates.length
     ) {
-      const ruleCandidates = extractFactsWithRules(caseRecord.segments);
+      const ruleCandidates = extractFactsWithRules(caseRecord.segments, {
+        targetFieldKey,
+      });
       merged = mergeCandidateFacts(
         caseRecord.facts,
         ruleCandidates,
         caseRecord.segments,
-        id
+        id,
+        undefined,
+        { targetFieldKey }
       );
       mode = "rule-fallback";
       provider = "rule-extractor";
